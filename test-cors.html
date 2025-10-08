@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CORS Tester</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Arial; padding: 20px; line-height: 1.5; background: #f6f8fb; color:#111 }
+    .card { background: white; border-radius: 10px; padding: 18px; max-width: 820px; margin: 0 auto; box-shadow: 0 6px 18px rgba(20,30,60,0.08) }
+    input[type="text"] { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #d6dbe6; box-sizing: border-box; font-size: 14px }
+    button { padding: 10px 14px; border-radius: 8px; border: none; background: #2563eb; color: white; cursor: pointer; font-weight: 600 }
+    pre { background:#0f1724; color:#e6eef8; padding:10px; border-radius:8px; overflow:auto; max-height:300px }
+    .row { display:flex; gap:8px; margin-top:12px }
+    .hint { font-size:13px; color:#475569; margin-top:8px }
+    .ok { color: #0f5132; font-weight:600 }
+    .err { color: #8b1a1a; font-weight:700 }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>CORS Tester</h2>
+    <p class="hint">
+      Enter a URL to test if the browser can make a <code>fetch</code> request (CORS enabled).
+    </p>
+
+    <label for="url">URL:</label>
+    <input id="url" type="text" placeholder="Example: https://api.example.com/data" value="https://jsonplaceholder.typicode.com/posts/1" />
+
+    <div class="row">
+      <button id="checkBtn">Check CORS</button>
+      <button id="clearBtn" style="background:#64748b">Clear</button>
+    </div>
+
+    <div style="margin-top:14px;">
+      <strong>Result:</strong>
+      <div id="result" style="margin-top:8px; white-space:pre-wrap;"></div>
+    </div>
+
+    <div style="margin-top:12px;">
+      <strong>Details (console-like):</strong>
+      <pre id="log">Ready.</pre>
+    </div>
+
+    <p class="hint">
+      Tip: If you see “CORS blocked”, it means the server must send the header
+      <code>Access-Control-Allow-Origin</code> (e.g., <code>*</code> or your domain)
+      or you need to use a proxy.
+    </p>
+  </div>
+
+  <script>
+    const urlInput = document.getElementById('url');
+    const logEl = document.getElementById('log');
+    const resEl = document.getElementById('result');
+    const checkBtn = document.getElementById('checkBtn');
+    const clearBtn = document.getElementById('clearBtn');
+
+    function appendLog(...parts) {
+      const t = new Date().toLocaleTimeString();
+      logEl.textContent = t + '  ' + parts.join(' ') + '\n' + logEl.textContent;
+    }
+
+    function showResult(text, cls) {
+      resEl.innerHTML = text;
+      resEl.className = cls || '';
+    }
+
+    async function tryFetch(url, options = {}) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const resp = await fetch(url, { signal: controller.signal, ...options });
+        clearTimeout(timeout);
+        return { ok: true, resp };
+      } catch (err) {
+        clearTimeout(timeout);
+        return { ok: false, err };
+      }
+    }
+
+    checkBtn.addEventListener('click', async () => {
+      const url = urlInput.value.trim();
+      if (!url) return alert('Please enter a URL.');
+
+      appendLog('Start checking', url);
+      showResult('Checking...');
+
+      // 1) Try with CORS mode
+      appendLog('Try fetch with mode: "cors" ...');
+      const tryCors = await tryFetch(url, { method: 'GET', mode: 'cors', credentials: 'omit' });
+
+      if (tryCors.ok) {
+        const resp = tryCors.resp;
+        appendLog('Fetch (cors) succeeded. type=' + resp.type + ' status=' + resp.status);
+        let acao = '(none)';
+        try {
+          acao = resp.headers.get('access-control-allow-origin') ?? '(not present)';
+        } catch (e) {
+          acao = '(cannot read headers - maybe opaque)';
+        }
+        let text = `✅ Request successful (mode: cors)\nresponse.type: ${resp.type}\nstatus: ${resp.status}\nAccess-Control-Allow-Origin: ${acao}\n\n`;
+        let bodyPreview = '';
+        try {
+          const ct = resp.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const j = await resp.clone().json();
+            bodyPreview = JSON.stringify(j, null, 2);
+          } else {
+            const t = await resp.clone().text();
+            bodyPreview = t.slice(0, 1000);
+          }
+        } catch (e) {
+          bodyPreview = '(failed to read body: ' + String(e) + ')';
+        }
+        appendLog('Readable body preview size: ' + bodyPreview.length);
+        showResult(text + 'Body preview:\n' + bodyPreview, 'ok');
+        return;
+      }
+
+      // CORS fetch failed
+      appendLog('Fetch (cors) failed:', tryCors.err && tryCors.err.toString());
+
+      // 2) Try with no-cors to see if server is reachable
+      appendLog('Try fetch with mode: "no-cors" ...');
+      const tryNoCors = await tryFetch(url, { method: 'GET', mode: 'no-cors', credentials: 'omit' });
+
+      if (tryNoCors.ok) {
+        appendLog('Fetch (no-cors) succeeded. Response likely opaque.');
+        showResult(
+          '⚠️ Probably CORS blocked: "cors" mode failed but "no-cors" succeeded with an opaque response.\n' +
+          'That means the server is reachable but does not allow cross-origin requests.\n\n' +
+          'Possible fixes:\n' +
+          '• Add Access-Control-Allow-Origin header on the server (e.g., * or your domain).\n' +
+          '• Use a proxy on your own server to call this API.\n' +
+          '• Ask the API provider to enable CORS if you do not control it.\n',
+          'err'
+        );
+        return;
+      }
+
+      // Both failed
+      appendLog('Both cors and no-cors attempts failed.');
+      const errMsg = tryCors.err ? tryCors.err.toString() : 'Unknown error';
+      showResult(
+        'Both "cors" and "no-cors" requests failed — likely a network issue or invalid URL.\n\n' +
+        'Error: ' + errMsg + '\n\n' +
+        'Troubleshooting tips:\n' +
+        '• Check headers with `curl -i <URL>` and look for Access-Control-Allow-Origin.\n' +
+        '• Make sure the URL includes http:// or https://.\n' +
+        '• If the site uses HTTPS, mixed-content (HTTP) requests may be blocked.\n',
+        'err'
+      );
+    });
+
+    clearBtn.addEventListener('click', () => {
+      logEl.textContent = 'Ready.';
+      resEl.textContent = '';
+    });
+  </script>
+</body>
+</html>
